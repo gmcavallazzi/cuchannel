@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# run outputs and generated artifacts
+output/
+*.npz
+bench_results.json
+bench_report.md
+bench_sweep_results.json
+bench_sweep_report.md
+*.pdf

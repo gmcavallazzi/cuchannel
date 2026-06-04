@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuchannel"
+version = "0.1.0"
+description = "Dual-mode GPU direct numerical simulation of turbulent plane channel flow (velocity–vorticity, compact finite differences)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["DNS", "turbulence", "channel-flow", "CFD", "GPU", "cupy", "spectral"]
+dependencies = ["numpy", "scipy", "pyyaml"]
+
+[project.optional-dependencies]
+# GPU runtime: install the cupy wheel matching your CUDA toolkit, e.g.
+#   pip install cupy-cuda12x      (CUDA 12)
+# (kept out of the hard deps so the CPU/test path installs cleanly everywhere).
+bench = ["nvidia-ml-py"]          # per-process GPU-memory readout in bench.py
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["cuchannel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

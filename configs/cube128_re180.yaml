@@ -1,0 +1,34 @@
+# 128^3 plane-channel DNS at Re_tau ~ 180 — the dual-mode benchmark case.
+#   in-plane 128^2, box Lx=4.760 Ly=2.380  ->  dx+ ~= 6.7, dy+ ~= 3.3
+#   nz=128, htcoeff=2.04:  dz+_wall ~= 0.40, dz+_centre ~= 5.9, max/min dz ~= 14.8
+#   CFR (constant flow rate): re is the bulk Reynolds number, target bulk = 1.
+# init: "perturb" = laminar mean + small wall-vanishing noise (self-contained, no
+# external file). For a developed turbulent start, regrid your own restart with
+# make_init.py and set `init: output/cube128_re180_init.npz`.
+physics:
+  re: 2835.1               # Re_bulk (bulk units) -> Re_tau ~ 180
+domain:
+  lx: 4.759988869075444    # = (2*pi/0.66)/2
+  ly: 2.379994434537722    # = (2*pi/1.32)/2
+grid:
+  nx: 128
+  ny: 128
+  nz: 128
+  htcoeff: 2.04            # dz+_wall ~= 0.40 at Re_tau=180
+time:
+  dt: 0.02
+  t_max: 20.0
+  dt_save: 0.5
+  adaptive: true
+  cfl: 0.8
+  dt_check: 10
+  dt_quantum: 0.8
+forcing:
+  meanpx: 0.0
+  meanflowx: 1.0           # CFR target (streamwise)
+  meanflowy: 0.0
+init: perturb
+gpu:
+  use_gpu: true
+  device_id: 0
+mode: performance          # "performance" or "memory" (identical numerics)
