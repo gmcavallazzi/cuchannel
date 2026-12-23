@@ -71,11 +71,16 @@ class Config:
     #                   intermediates, form stress products one at a time, trim
     #                   the cupy pool each step.
     mode: str = "performance"
+    # Wall-normal kernels on the GPU: "fused" (kernels.py) or "reference" (one array
+    # operation at a time, what the CPU runs). Same discretisation, equal to rounding.
+    kernels: str = "fused"
 
 
 def validate_config(cfg: "Config") -> None:
     if cfg.mode not in ("performance", "memory"):
         raise ValueError(f"mode must be 'performance' or 'memory', got {cfg.mode!r}")
+    if cfg.kernels not in ("fused", "reference"):
+        raise ValueError(f"kernels must be 'fused' or 'reference', got {cfg.kernels!r}")
 
 
 def load_config(path: str) -> Config:
@@ -91,6 +96,7 @@ def load_config(path: str) -> Config:
         init    = raw.get("init", "perturb"),
         amp     = raw.get("amp", 0.05),
         mode    = raw.get("mode", "performance"),
+        kernels = raw.get("kernels", "fused"),
     )
     validate_config(cfg)
     return cfg

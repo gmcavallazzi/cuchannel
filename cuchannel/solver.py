@@ -18,7 +18,7 @@ All heavy arrays live on `xp` (cupy or numpy); batched over Fourier modes.
 from __future__ import annotations
 import numpy as np
 
-from cuchannel import compact, transform as T
+from cuchannel import compact, kernels, transform as T
 
 # Branch-free elementwise kernels for the hot path. Each is one fused GPU kernel
 # (cupy.fuse) instead of a chain of elementwise ops + temporaries; on numpy the
@@ -196,6 +196,15 @@ class Solver:
             self._pad_bufs = None
         self._mempool = xp.get_default_memory_pool() if self._fuse else None
 
+        # --- fused column kernels (GPU): same discretisation, see kernels.py ---
+        self._kx, self._ky = xp.asarray(kx), xp.asarray(ky)
+        self.fused = self._fuse and cfg.kernels == "fused"
+        if self.fused:
+            self._ck = kernels.compile_gpu(xp)
+            self._stencils = xp.asarray(kernels.stencil_table(
+                *(self._band_diags(m, np) for m in (d0m, d1m, d2m, d4m))))
+            self._deriv = xp.asarray(kernels.derivative_table(self.C, nz))
+
         # --- CFR machinery (k²-independent, built once) ---
         # bulk-average functional b·f = (1/2)∫f dz over wall nodes 0..nz
         zc = self.z[1:nz + 2]                                 # node coords 0..nz
@@ -315,7 +324,7 @@ class Solver:
         return rows
 
     # ------------------------------------------------------------------
-    def _band_diags(self, M):
+    def _band_diags(self, M, xp=None):
         """Extract the 5 diagonals (offsets -2..2) of a pentadiagonal operator
         as a (5,Nz) array aligned to the output index z: B[k,z] = M[z, z+s]."""
         Nz = self.Nz
@@ -326,7 +335,7 @@ class Solver:
                 B[k, :Nz - s] = diag
             else:
                 B[k, -s:] = diag
-        return self.xp.asarray(B)
+        return (xp or self.xp).asarray(B)
 
     def _apply_band(self, B, f):
         """Apply a pentadiagonal z-operator to f (Nkx,Nky,Nz) along the last axis:
@@ -352,9 +361,8 @@ class Solver:
         return f @ M_T
 
     # ------------------------------------------------------------------
-    def nonlinear(self, u, v, w):
-        """Compute the divergence-form nonlinear forcing for the OS (w) and
-        Squire (ζ) equations.  Returns (Hw, Hz) spectral (Nkx,Nky,Nz)."""
+    def stresses(self, u, v, w):
+        """The six products (uu, uv, vv, uw, vw, ww), dealiased, spectral (Nkx,Nky,Nz)."""
         xp = self.xp
         Nx, Ny, Nxd, Nyd = self.Nx, self.Ny, self.Nxd, self.Nyd
 
@@ -377,7 +385,15 @@ class Solver:
         else:
             uu = to_s(up * up); uv = to_s(up * vp); vv = to_s(vp * vp)
             uw = to_s(up * wp); vw = to_s(vp * wp); ww = to_s(wp * wp)
+        return uu, uv, vv, uw, vw, ww
 
+    def nonlinear(self, u, v, w):
+        """Compute the divergence-form nonlinear forcing for the OS (w) and
+        Squire (ζ) equations.  Returns (Hw, Hz) spectral (Nkx,Nky,Nz)."""
+        return self._forcing(*self.stresses(u, v, w))
+
+    def _forcing(self, uu, uv, vv, uw, vw, ww):
+        """(Hw, Hz, rhsu, rhsv) from the stresses, one stencil at a time."""
         ia, ib = self.ialpha[..., None], self.ibeta[..., None]
         k2 = self.k2[..., None]
         D0b, D1b, D2b = self.D0_b, self.D1_b, self.D2_b
@@ -598,6 +614,38 @@ class Solver:
         return x.reshape(self.Nkx, self.Nky, N)
 
     # ------------------------------------------------------------------
+    def _assemble(self, stresses, w, zeta, old_w, old_z, lam, a, b):
+        """Explicit forcings and right-hand sides of a substep: (Hw, Hz, rhs_w, rhs_z).
+
+        rhs_w = lam·∇²w + ν∇⁴w + a·Hw − b·old_w,  rhs_z = lam·ζ + ν∇²ζ + a·Hz − b·old_z,
+        zero in the boundary rows.  Hz[0,0] stores the mean forcing, streamwise + i·spanwise.
+        CPG: it includes the pressure gradient.  CFR: that is solved for afterwards."""
+        px, py = (0.0, 0.0) if self.cfr else (self._meanpx, self.meanpy)
+        if self.fused:
+            out = [self.xp.empty_like(w) for _ in range(4)]
+            kernels.launch(self._ck["rhs"], self.Nmodes, self._kx, self._ky, self._stencils,
+                           *stresses, w, zeta, old_w, old_z, *out, float(lam), float(self.nu),
+                           float(a), float(b), float(px), float(py),
+                           self.Nmodes, self.Nz, self.Nky)
+            return out
+
+        k2 = self.k2[..., None]
+        D0b, D2b, D4b = self.D0_b, self.D2_b, self.D4_b
+        Hw, Hz, rhsu, rhsv = self._forcing(*stresses)
+        Hz[0, 0, :] = rhsu[0, 0, :] + px + 1j * (rhsv[0, 0, :] + py)
+
+        # z-operator·field products (each computed once, reused below)
+        D0w = self._apply_band(D0b, w); D2w = self._apply_band(D2b, w)
+        D4w = self._apply_band(D4b, w)
+        D0z = self._apply_band(D0b, zeta); D2z = self._apply_band(D2b, zeta)
+        rhs_w = self._k['rhsw'](lam, self.nu, k2, a, b, D0w, D2w, D4w, Hw, old_w)
+        rhs_z = self._k['rhsz'](lam, self.nu, k2, a, b, D0z, D2z, Hz, old_z)
+        for r in self._os_bc:
+            rhs_w[:, :, r] = 0.0
+        for r in self._sq_bc:
+            rhs_z[:, :, r] = 0.0
+        return Hw, Hz, rhs_w, rhs_z
+
     def step(self, state):
         """Advance (u,v,w) one full dt via the 3-substep IMEX RK."""
         xp = self.xp
@@ -606,8 +654,6 @@ class Solver:
         old_w = state.get('old_w', xp.zeros_like(w))
         old_z = state.get('old_z', xp.zeros_like(w))
         dt = self.dt
-        D0b, D2b, D4b = self.D0_b, self.D2_b, self.D4_b
-        k2 = self.k2[..., None]
 
         if self.dt != self._factor_dt:                # adaptive dt → refactor
             self._build_factors()
@@ -615,34 +661,9 @@ class Solver:
         for s in range(3):
             C, a, b = _RK_C[s], _RK_A[s], _RK_B[s]
             lam = C / dt
-            Hw, Hz, rhsu, rhsv = self.nonlinear(u, v, w)
-
-            # --- mean (kx=ky=0) mode: streamwise/spanwise mean profiles ---
-            # ζ[0,0] stores (mean_u + i·mean_v).  CPG: add the fixed pressure
-            # gradient meanpx/meanpy.  CFR: leave it out for now (solved below).
-            if self.cfr:
-                Hz[0, 0, :] = rhsu[0, 0, :] + 1j * rhsv[0, 0, :]
-            else:
-                Hz[0, 0, :] = (rhsu[0, 0, :] + self._meanpx
-                               + 1j * (rhsv[0, 0, :] + self.meanpy))
-
-            # z-operator·field products (each computed once, reused below)
-            D0w = self._apply_band(D0b, w); D2w = self._apply_band(D2b, w)
-            D4w = self._apply_band(D4b, w)
-            D0z = self._apply_band(D0b, zeta); D2z = self._apply_band(D2b, zeta)
-
-            # OS RHS:  lam·∇²w + ν∇⁴w + a·Hw − b·old_w   (fused)
-            rhs_w = self._k['rhsw'](lam, self.nu, k2, a, b, D0w, D2w, D4w, Hw, old_w)
-            # Squire RHS:  lam·D0ζ + ν(D2−k²D0)ζ + a·Hz − b·old_z  (fused)
-            rhs_z = self._k['rhsz'](lam, self.nu, k2, a, b, D0z, D2z, Hz, old_z)
-
+            Hw, Hz, rhs_w, rhs_z = self._assemble(self.stresses(u, v, w), w, zeta,
+                                                  old_w, old_z, lam, a, b)
             old_w = Hw; old_z = Hz
-
-            # boundary rows → 0 in RHS (homogeneous BCs)
-            for r in self._os_bc:
-                rhs_w[:, :, r] = 0.0
-            for r in self._sq_bc:
-                rhs_z[:, :, r] = 0.0
 
             w = self._solve_banded(self._bf_os[s], self._sc_os[s], rhs_w)
             zeta = self._solve_banded(self._bf_sq[s], self._sc_sq[s], rhs_z)
@@ -659,7 +680,7 @@ class Solver:
                 self.meanpy = 0.0
                 zeta[0, 0, :] = zeta0 + self._meanpx * self._zeta_p[s]
                 # bake the solved streamwise gradient into the stored explicit term
-                Hz[0, 0, :] = rhsu[0, 0, :] + self._meanpx + 1j * rhsv[0, 0, :]
+                Hz[0, 0, :] += self._meanpx
 
             u, v = self._recover_uv(w, zeta)
 
@@ -673,6 +694,11 @@ class Solver:
                     i·beta·u  - i·alpha·v = ζ        (vorticity def, CPL sign)
         Solve the 2×2 system per mode.  k²=0 (mean) handled separately."""
         xp = self.xp
+        if self.fused:
+            u, v = xp.empty_like(w), xp.empty_like(w)
+            kernels.launch(self._ck["recover"], self.Nmodes, self._kx, self._ky, self._deriv,
+                           w, zeta, u, v, self.Nmodes, self.Nz, self.Nky)
+            return u, v
         dwdz = self._apply_z(self.Dz_T, w)                    # (Nkx,Nky,Nz)
         ia, ib = self.ialpha[..., None], self.ibeta[..., None]
         k2 = self.k2[..., None]

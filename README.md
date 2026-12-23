@@ -59,7 +59,7 @@ python main.py configs/cube128_re180.yaml          # mode set in the yaml
 python bench.py configs/cube128_re180.yaml 50      # -> bench_report.md, bench_results.json
 python bench_sweep.py                              # grid-size sweep -> bench_sweep_report.md
 
-# tests (no GPU needed, ~0.1 s)
+# tests (no GPU needed, a few seconds; one more test runs if there is a GPU)
 pytest
 ```
 
@@ -72,7 +72,7 @@ python make_init.py your_restart.npz configs/cube128_re180.yaml output/init.npz
 
 ## Benchmark — 128×128×128, Re_τ ≈ 180
 
-Hardware: NVIDIA GB10. `bench.py` writes the full report to `bench_report.md`.
+Hardware: NVIDIA GB10, with `kernels: reference`. `bench.py` writes the full report to `bench_report.md`.
 **The memory number that matters is the actual per-process GPU footprint from
 NVML** (what triggers OOM), sampled at its peak by a background thread. A cupy
 memory hook also counts *live allocated* bytes, but that under-reports the real
@@ -185,6 +185,11 @@ iteration, no extra solve.
   precision; factors are stored as $O(N_z)$ bands and applied by a single fused
   forward/back **kernel** (real & imaginary parts as independent right-hand sides;
   mode-fastest layout for coalesced reads).
+- **Fused column kernels** (`cuchannel/kernels.py`): one launch per substep forms all the
+  wall-normal stencils and both right-hand sides from the six stresses, and one recovers
+  $u,v$, with $\partial_z w$ from a banded compact solve. `kernels: reference` in the yaml
+  runs the same discretization one array operation at a time (what the CPU backend uses);
+  the two agree to rounding.
 - **Direct banded assembly** of those factors from the stencils — the dense
   $(N_\text{modes},N_z,N_z)$ operator is never formed, so the factor build is $O(n^3)$,
   not $O(n^4)$ (this is what lets large grids fit).
@@ -209,13 +214,14 @@ iteration, no extra solve.
 
 ```
 cuchannel/      package: config, compact (mesh+stencils), transform (FFT+stats),
-                 solver (mode-aware), io (restart I/O)
+                 kernels (fused GPU kernels), solver (mode-aware), io (restart I/O)
 main.py          run a simulation from a yaml
 bench.py         dual-mode benchmark (timing breakdown, stats overhead, memory, I/O)
 bench_sweep.py   grid-size sweep of both modes
+bench_kernels.py fused against reference kernels: timing and agreement
 make_init.py     (optional) regrid a turbulent restart onto a target grid
 configs/         cube128_re180.yaml
-tests/           numerics / dual-mode / config tests (CPU, ~0.1 s)
+tests/           numerics / dual-mode / kernel / config tests (CPU, a few seconds)
 pyproject.toml · LICENSE (MIT)
 ```
 
