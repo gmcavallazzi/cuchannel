@@ -112,6 +112,24 @@ Peak GPU memory (NVML, MB) — both modes now scale ∝ n³ and 256³ fits in bo
 | 192³ | 555 | 593 | 5836  | 4912 |
 | 256³ | 1351 | 1444 | 13291 | 11113 |
 
+### Fused and reference kernels (`bench_kernels.py`)
+
+`kernels: fused` (default on the GPU) runs `cuchannel/kernels.py`; `kernels: reference`
+runs the same discretization one array operation at a time, which is also what the CPU
+backend does. The two agree to rounding (relative difference below 1e-13 after a few
+steps). NVIDIA GB10 at 715 MHz, performance mode, ms per step:
+
+| grid | kernels | step | stresses | right-hand sides | solves | recover u, v |
+|---|---|--:|--:|--:|--:|--:|
+| 128³ | reference | 329 | 216 | 54 | 12 | 47 |
+| 128³ | fused | 93 | 68 | 11 | 12 | 3 |
+| 192³ | reference | 1224 | 808 | 179 | 42 | 198 |
+| 192³ | fused | 326 | 241 | 32 | 42 | 10 |
+
+The two tables above were measured at a higher GPU clock, so their times do not compare
+with these. With the fused kernels the two modes use the same memory (about 1.4 GB at
+128³) and `performance` is 3% faster.
+
 ## Governing equations and numerical method
 
 ### Flow and non-dimensionalization
@@ -185,11 +203,13 @@ iteration, no extra solve.
   precision; factors are stored as $O(N_z)$ bands and applied by a single fused
   forward/back **kernel** (real & imaginary parts as independent right-hand sides;
   mode-fastest layout for coalesced reads).
-- **Fused column kernels** (`cuchannel/kernels.py`): one launch per substep forms all the
-  wall-normal stencils and both right-hand sides from the six stresses, and one recovers
-  $u,v$, with $\partial_z w$ from a banded compact solve. `kernels: reference` in the yaml
-  runs the same discretization one array operation at a time (what the CPU backend uses);
-  the two agree to rounding.
+- **Fused kernels** (`cuchannel/kernels.py`): one launch per substep forms all the
+  wall-normal stencils and both right-hand sides, and one recovers $u,v$, with
+  $\partial_z w$ from a banded compact solve.
+- **Eight transforms per substep**: $h_v$ and $h_\zeta$ only see $uu-ww$ and $vv-ww$, the
+  trace being absorbed by the pressure, so five stresses are enough. $z$ stays contiguous
+  (strided FFTs, no transposes), only the resolved columns are transformed in $y$, and
+  each complex FFT in $x$ carries two $z$-levels.
 - **Direct banded assembly** of those factors from the stencils — the dense
   $(N_\text{modes},N_z,N_z)$ operator is never formed, so the factor build is $O(n^3)$,
   not $O(n^4)$ (this is what lets large grids fit).

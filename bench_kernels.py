@@ -14,7 +14,7 @@ import time
 import cupy as cp
 import numpy as np
 
-from cuchannel import io as cio, kernels
+from cuchannel import io as cio
 from cuchannel.config import load_config
 from cuchannel.solver import Solver, _RK_A, _RK_B, _RK_C
 
@@ -22,7 +22,7 @@ ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTe
 ap.add_argument("config", nargs="?", default="configs/cube128_re180.yaml")
 ap.add_argument("steps", nargs="?", type=int, default=10)
 ap.add_argument("--n", type=int, help="use an n^3 grid")
-ap.add_argument("--rounds", type=int, default=5)
+ap.add_argument("--rounds", type=int, default=3)
 args = ap.parse_args()
 cfg = load_config(args.config)
 if args.n:
@@ -45,11 +45,9 @@ def clock():
 
 
 cases = {}
-for name, kind, tile in (("reference", "reference", 2), ("fused", "fused", 2), ("fused, 4 levels", "fused", 4)):
-    c = copy.deepcopy(cfg); c.kernels = kind
+for name in ("reference", "fused"):
+    c = copy.deepcopy(cfg); c.kernels = name
     s = Solver(c, cp)
-    if s.fused:
-        s._ck = kernels.compile_gpu(cp, tile)
     if not cases:                                    # one start field for all
         start = (cio.initial_field(s, c, cp) if c.init == "perturb" else cio.load_restart(c.init, s, cp))
         for _ in range(3):

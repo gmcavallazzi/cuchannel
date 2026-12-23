@@ -24,7 +24,7 @@ def host(request, tmp_path_factory):
                     f"-DTILE={request.param}", str(d / "k.cpp"), "-o", str(d / "k.so")], check=True)
     lib = ctypes.CDLL(str(d / "k.so"))
 
-    def call(name, *args):
+    def call(name, n, *args):
         conv = [a.ctypes.data_as(ctypes.c_void_p) if isinstance(a, np.ndarray)
                 else ctypes.c_double(a) if isinstance(a, float) else ctypes.c_int(a) for a in args]
         getattr(lib, name)(*conv)
@@ -35,6 +35,15 @@ def _fields(s, n, seed=0):
     rng = np.random.default_rng(seed)
     shape = (s.Nkx, s.Nky, s.Nz)
     return [rng.standard_normal(shape) + 1j * rng.standard_normal(shape) for _ in range(n)]
+
+
+def _fft(a, sign):
+    a[...] = np.fft.ifft(a, axis=0) * a.shape[0] if sign > 0 else np.fft.fft(a, axis=0)
+
+
+def _five(S):
+    uu, uv, vv, uw, vw, ww = S
+    return uu - ww, uv, vv - ww, uw, vw
 
 
 def _close(a, b, tol):
@@ -55,7 +64,7 @@ def test_rhs_matches_reference(host, config, nz, cfr):
         lam = C / s.dt
         ref = s._assemble(f[:6], *f[6:], lam, a, b)
         out = [np.full_like(f[0], np.nan) for _ in range(4)]
-        host("rhs", s._kx, s._ky, stencils, *f, *out, lam, s.nu, a, b, px, py,
+        host("rhs", s.Nmodes, s._kx, s._ky, stencils, *_five(f[:6]), *f[6:], *out, lam, s.nu, a, b, px, py,
              s.Nmodes, s.Nz, s.Nky)
         for x, r in zip(out, ref):
             _close(x, r, 1e-13)
@@ -67,11 +76,24 @@ def test_recover_matches_reference(host, config, nz):
     s = Solver(config(nz=nz, nx=8, ny=12), np)
     w, zeta = _fields(s, 2)
     u, v = np.full_like(w, np.nan), np.full_like(w, np.nan)
-    host("recover", s._kx, s._ky, kernels.derivative_table(s.C, nz), w, zeta, u, v,
+    host("recover", s.Nmodes, s._kx, s._ky, kernels.derivative_table(s.C, nz), w, zeta, u, v,
          s.Nmodes, s.Nz, s.Nky)
     for x, r in zip((u, v), s._recover_uv(w, zeta)):
         _close(x, r, 1e-13)
         _close(x[0, 0], r[0, 0], 1e-15)
+
+
+@pytest.mark.parametrize("nx,ny,nz", [(8, 12, 24), (12, 8, 25), (10, 14, 26)])
+@pytest.mark.parametrize("hold_all", [True, False])
+def test_stresses_match_reference(host, config, nx, ny, nz, hold_all):
+    """Any spectral field, Hermitian or not on the kx = 0 and Nyquist planes."""
+    s = Solver(config(nx=nx, ny=ny, nz=nz), np)
+    f = _fields(s, 3)
+    keep = [x.copy() for x in f]
+    five = kernels.Stresses(np, host, _fft, nx, ny, s.Nz, s.Nxd, s.Nyd, hold_all)(*f)
+    for x, r in zip(five, _five(s.stresses(*f))):
+        _close(x, r, 1e-13)
+    assert all(np.array_equal(x, k) for x, k in zip(f, keep))
 
 
 def test_steps_match_reference(host, config, random_state):
@@ -82,15 +104,16 @@ def test_steps_match_reference(host, config, random_state):
 
     def assemble(stresses, w, zeta, old_w, old_z, lam, a, b):
         out = [np.empty_like(w) for _ in range(4)]
-        host("rhs", s._kx, s._ky, stencils, *stresses, w, zeta, old_w, old_z, *out,
+        host("rhs", s.Nmodes, s._kx, s._ky, stencils, *stresses, w, zeta, old_w, old_z, *out,
              lam, s.nu, a, b, 0.0, 0.0, s.Nmodes, s.Nz, s.Nky)
         return out
 
     def recover(w, zeta):
         u, v = np.empty_like(w), np.empty_like(w)
-        host("recover", s._kx, s._ky, deriv, w, zeta, u, v, s.Nmodes, s.Nz, s.Nky)
+        host("recover", s.Nmodes, s._kx, s._ky, deriv, w, zeta, u, v, s.Nmodes, s.Nz, s.Nky)
         return u, v
     s._assemble, s._recover_uv = assemble, recover
+    s.stresses = kernels.Stresses(np, host, _fft, s.Nx, s.Ny, s.Nz, s.Nxd, s.Nyd)
     a = random_state(ref); b = {k: x.copy() for k, x in a.items()}
     for _ in range(10):
         a, b = ref.step(a), s.step(b)
@@ -98,7 +121,8 @@ def test_steps_match_reference(host, config, random_state):
         _close(b[k], a[k], 1e-10)
 
 
-def test_gpu_step_matches_reference(config, random_state):
+@pytest.mark.parametrize("mode", ["performance", "memory"])
+def test_gpu_step_matches_reference(config, random_state, mode):
     cp = pytest.importorskip("cupy")
     try:
         cp.cuda.runtime.getDeviceCount()
@@ -106,7 +130,7 @@ def test_gpu_step_matches_reference(config, random_state):
         pytest.skip("no GPU")
     out = []
     for kind in ("reference", "fused"):
-        c = config(nx=16, ny=16, nz=33); c.kernels = kind
+        c = config(mode, nx=16, ny=16, nz=33); c.kernels = kind
         s = Solver(c, cp)
         assert s.fused == (kind == "fused")
         st = {k: cp.asarray(x) for k, x in random_state(s).items()}

@@ -186,7 +186,7 @@ class Solver:
         #   memory     : fresh pads, stress products formed one at a time, the
         #                cupy pool trimmed each step (give memory back).
         self.perf = (cfg.mode == "performance")
-        if self.perf and self._fuse:
+        if self.perf and self._fuse and cfg.kernels == "reference":
             Nkxd = self.Nxd // 2 + 1
             # reused across the 3 inverse dealiased transforms (u,v,w); zeroed once,
             # only low-mode slices overwritten — identical result, no re-zeroing.
@@ -200,7 +200,9 @@ class Solver:
         self._kx, self._ky = xp.asarray(kx), xp.asarray(ky)
         self.fused = self._fuse and cfg.kernels == "fused"
         if self.fused:
-            self._ck = kernels.compile_gpu(xp)
+            self._run = kernels.compile_gpu(xp)
+            self._stresses = kernels.Stresses(xp, self._run, kernels.StridedFFT(), nx, ny, self.Nz,
+                                              self.Nxd, self.Nyd, hold_all=self.perf)
             self._stencils = xp.asarray(kernels.stencil_table(
                 *(self._band_diags(m, np) for m in (d0m, d1m, d2m, d4m))))
             self._deriv = xp.asarray(kernels.derivative_table(self.C, nz))
@@ -362,7 +364,10 @@ class Solver:
 
     # ------------------------------------------------------------------
     def stresses(self, u, v, w):
-        """The six products (uu, uv, vv, uw, vw, ww), dealiased, spectral (Nkx,Nky,Nz)."""
+        """The products (uu, uv, vv, uw, vw, ww), dealiased, spectral (Nkx,Nky,Nz).
+        The fused kernels take five: (uu - ww, uv, vv - ww, uw, vw)."""
+        if self.fused:
+            return self._stresses(u, v, w)
         xp = self.xp
         Nx, Ny, Nxd, Nyd = self.Nx, self.Ny, self.Nxd, self.Nyd
 
@@ -390,7 +395,12 @@ class Solver:
     def nonlinear(self, u, v, w):
         """Compute the divergence-form nonlinear forcing for the OS (w) and
         Squire (ζ) equations.  Returns (Hw, Hz) spectral (Nkx,Nky,Nz)."""
-        return self._forcing(*self.stresses(u, v, w))
+        if self.fused:
+            S = self._stresses(u, v, w)
+            S = S + (self.xp.zeros_like(u),)                  # ww = 0: Hw and Hz do not see the trace
+        else:
+            S = self.stresses(u, v, w)
+        return self._forcing(*S)
 
     def _forcing(self, uu, uv, vv, uw, vw, ww):
         """(Hw, Hz, rhsu, rhsv) from the stresses, one stencil at a time."""
@@ -623,10 +633,10 @@ class Solver:
         px, py = (0.0, 0.0) if self.cfr else (self._meanpx, self.meanpy)
         if self.fused:
             out = [self.xp.empty_like(w) for _ in range(4)]
-            kernels.launch(self._ck["rhs"], self.Nmodes, self._kx, self._ky, self._stencils,
-                           *stresses, w, zeta, old_w, old_z, *out, float(lam), float(self.nu),
-                           float(a), float(b), float(px), float(py),
-                           self.Nmodes, self.Nz, self.Nky)
+            self._run("rhs", self.Nmodes, self._kx, self._ky, self._stencils,
+                      *stresses, w, zeta, old_w, old_z, *out, float(lam), float(self.nu),
+                      float(a), float(b), float(px), float(py),
+                      self.Nmodes, self.Nz, self.Nky)
             return out
 
         k2 = self.k2[..., None]
@@ -696,8 +706,8 @@ class Solver:
         xp = self.xp
         if self.fused:
             u, v = xp.empty_like(w), xp.empty_like(w)
-            kernels.launch(self._ck["recover"], self.Nmodes, self._kx, self._ky, self._deriv,
-                           w, zeta, u, v, self.Nmodes, self.Nz, self.Nky)
+            self._run("recover", self.Nmodes, self._kx, self._ky, self._deriv,
+                      w, zeta, u, v, self.Nmodes, self.Nz, self.Nky)
             return u, v
         dwdz = self._apply_z(self.Dz_T, w)                    # (Nkx,Nky,Nz)
         ia, ib = self.ialpha[..., None], self.ibeta[..., None]
