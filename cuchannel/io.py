@@ -57,8 +57,60 @@ def save_restart(state, solver, path):
 
 
 def load_restart(path, solver, xp):
+    """Load a cuchannel restart, or a velocity field saved by torChannel/slChannel."""
     d = np.load(path)
+    if 'zeta' not in d.files:
+        return load_channel_field(d, solver, xp)
     w = xp.asarray(d['w']); zeta = xp.asarray(d['zeta'])
+    u, v = solver._recover_uv(w, zeta)
+    return dict(u=u, v=v, w=w, zeta=zeta,
+                old_w=xp.zeros_like(w), old_z=xp.zeros_like(w))
+
+
+def load_channel_field(d, solver, xp):
+    """State from a closed-channel field of torChannel or slChannel (keys u, v, w,
+    z_c, z_f: staggered velocities with one ghost layer), on any grid.
+
+    In x and y the Fourier modes both grids resolve are kept, after shifting each
+    component from its own points to a common origin; a different box stretches the
+    field. In z, cubic splines that satisfy no slip and dw/dz = 0 at the walls.
+    """
+    from scipy.interpolate import CubicSpline
+    if 'z_f' not in d.files:
+        raise ValueError("not a cuchannel restart, nor a torChannel/slChannel field")
+    z_c, z_f = np.asarray(d['z_c'], float)[1:-1], np.asarray(d['z_f'], float)
+    if abs(z_f[-1] - z_f[0] - 2.0) > 1e-6:
+        raise ValueError(f"needs a closed channel of height 2, got {z_f[-1] - z_f[0]:g}")
+    nx, ny = d['u'].shape[0] - 1, d['v'].shape[1] - 1
+    Nx, Ny, Nkx, Nky = solver.Nx, solver.Ny, solver.Nkx, solver.Nky
+    mx, my = min(nx, Nx) // 2, min(ny, Ny) // 2        # modes kept: |k| < m
+    jy = np.arange(-my + 1, my)
+    kx, ky = np.arange(mx)[:, None, None], jy[None, :, None]
+
+    def modes(a, half_x, half_y):
+        """Fourier modes of a, whose points sit half a cell off the origin or not."""
+        a = np.fft.fft(np.fft.rfft(a, axis=0)[:mx], axis=1)[:, jy] / (nx * ny)
+        return a * np.exp(-1j * np.pi * (half_x * kx / nx + half_y * ky / ny))
+
+    def to_nodes(a, z, bc):
+        s = CubicSpline(z, a, axis=-1, bc_type=bc)
+        out = np.zeros((Nkx, Nky, solver.Nz), dtype=complex)
+        out[:mx, jy % Nky] = s(np.asarray(_cpu(solver.z)))
+        return out
+
+    # u on x faces, v on y faces, w on z faces; index 0 is the point at the origin
+    u = modes(d['u'][:nx, 1:-1, 1:-1], 0, 1)
+    v = modes(d['v'][1:-1, :ny, 1:-1], 1, 0)
+    w = modes(d['w'][1:-1, 1:-1, :], 1, 1)
+    ia = 2j * np.pi / solver.Lx * kx
+    ib = 2j * np.pi / solver.Ly * ky
+    zeta = ib * u - ia * v
+    zeta[0, my - 1] = u[0, my - 1].real + 1j * v[0, my - 1].real      # mean flow
+    w[0, my - 1] = 0.0
+
+    zeta = np.pad(zeta, ((0, 0), (0, 0), (1, 1)))                     # zero at the walls
+    zeta = xp.asarray(to_nodes(zeta, np.r_[z_f[0], z_c, z_f[-1]], "not-a-knot"))
+    w = xp.asarray(to_nodes(w, z_f, "clamped"))
     u, v = solver._recover_uv(w, zeta)
     return dict(u=u, v=v, w=w, zeta=zeta,
                 old_w=xp.zeros_like(w), old_z=xp.zeros_like(w))

@@ -1,0 +1,30 @@
+# Re_tau ~ 180 channel in a 4pi x 2pi box, from a developed turbulent field.
+#   dx+ = 8.8, dy+ = 4.4;  dz+ = 0.4 at the wall, 5.8 at the centre
+# Re is that of the start field, U_b h / nu = 2792.8 (Moser, Kim & Mansour 1999).
+# Get the start field with torChannel's scripts/fetch_seeds.py, or from
+# https://doi.org/10.5281/zenodo.22099568 (tor180c256_seed.npz).
+physics:
+  re: 2792.8
+domain:
+  lx: 12.566370614359172   # 4*pi
+  ly: 6.283185307179586    # 2*pi
+grid:
+  nx: 256
+  ny: 256
+  nz: 128
+  htcoeff: 2.04
+time:
+  dt: 0.02
+  t_max: 200.0
+  dt_save: 0.5
+  adaptive: true
+  cfl: 0.8
+  dt_check: 10
+  dt_quantum: 0.8
+forcing:
+  meanpx: 0.0
+  meanflowx: 1.0           # constant flow rate
+  meanflowy: 0.0
+init: seeds/tor180c256_seed.npz
+mode: performance
+precision: mixed           # double: 2 to 3 times slower on a GPU with slow float64

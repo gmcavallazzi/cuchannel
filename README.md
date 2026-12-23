@@ -63,8 +63,30 @@ python bench_sweep.py                              # grid-size sweep -> bench_sw
 pytest
 ```
 
-To start from a **developed turbulent field** instead of the perturbed laminar IC,
-regrid any smaller restart onto the grid and point the config at it:
+To start from a **developed turbulent field** instead of the perturbed laminar IC, give
+`init` one of the closed-channel fields on Zenodo,
+[10.5281/zenodo.22099568](https://doi.org/10.5281/zenodo.22099568) (CC-BY-4.0):
+
+| file | Re_τ | box | size |
+|---|--:|---|--:|
+| `tor180c256_seed.npz` | 180 | 4π × 2π | 0.5 GB |
+| `re395full_seed_384x256x200_g26.npz` | 395 | 7.78 × 3.24 | 0.6 GB |
+| `m950_seed_768x640x320.npz` | 912 | 2π × π | 5.1 GB |
+
+```bash
+mkdir -p seeds
+curl -L -o seeds/tor180c256_seed.npz \
+    "https://zenodo.org/records/25556376/files/tor180c256_seed.npz?download=1"
+python main.py configs/channel_re180.yaml
+```
+
+These are staggered velocity fields saved by
+[torChannel](https://github.com/gmcavallazzi/torChannel) or
+[slChannel](https://github.com/gmcavallazzi/SLchannel). Any closed-channel field of those
+codes works, on any grid: `init` keeps the Fourier modes both grids resolve, interpolates
+in z and forms w and ζ. Use the box of the field, or it is stretched.
+
+A cuchannel restart is read as it is, on the same grid. For a finer grid:
 ```bash
 python make_init.py your_restart.npz configs/cube128_re180.yaml output/init.npz
 # then set `init: output/init.npz` in the yaml
@@ -248,8 +270,8 @@ bench.py         dual-mode benchmark (timing breakdown, stats overhead, memory, 
 bench_sweep.py   grid-size sweep of both modes
 bench_kernels.py fused against reference kernels: timing and agreement
 make_init.py     (optional) regrid a turbulent restart onto a target grid
-configs/         cube128_re180.yaml
-tests/           numerics / dual-mode / kernel / config tests (CPU, a few seconds)
+configs/         cube128_re180.yaml, channel_re180.yaml (from a turbulent field)
+tests/           numerics / dual-mode / kernel / start-field / config tests (CPU, a few seconds)
 pyproject.toml · LICENSE (MIT)
 ```
 
