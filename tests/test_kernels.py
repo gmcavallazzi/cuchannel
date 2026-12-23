@@ -13,15 +13,14 @@ from cuchannel import kernels
 from cuchannel.solver import Solver, _RK_A, _RK_B, _RK_C
 
 
-@pytest.fixture(scope="module", params=[2, 4])
-def host(request, tmp_path_factory):
+def _build(tmp_path_factory, tile, real):
     cxx = shutil.which("g++") or shutil.which("c++")
     if cxx is None:
         pytest.skip("no C++ compiler")
     d = tmp_path_factory.mktemp("kernels")
     (d / "k.cpp").write_text(kernels.SOURCE)
     subprocess.run([cxx, "-O2", "-Wall", "-Wno-unknown-pragmas", "-Werror", "-shared", "-fPIC",
-                    f"-DTILE={request.param}", str(d / "k.cpp"), "-o", str(d / "k.so")], check=True)
+                    f"-DTILE={tile}", f"-DREAL={real}", str(d / "k.cpp"), "-o", str(d / "k.so")], check=True)
     lib = ctypes.CDLL(str(d / "k.so"))
 
     def call(name, n, *args):
@@ -29,6 +28,16 @@ def host(request, tmp_path_factory):
                 else ctypes.c_double(a) if isinstance(a, float) else ctypes.c_int(a) for a in args]
         getattr(lib, name)(*conv)
     return call
+
+
+@pytest.fixture(scope="module", params=[2, 4])
+def host(request, tmp_path_factory):
+    return _build(tmp_path_factory, request.param, "double")
+
+
+@pytest.fixture(scope="module")
+def host_single(tmp_path_factory):
+    return _build(tmp_path_factory, 2, "float")
 
 
 def _fields(s, n, seed=0):
@@ -96,6 +105,34 @@ def test_stresses_match_reference(host, config, nx, ny, nz, hold_all):
     assert all(np.array_equal(x, k) for x, k in zip(f, keep))
 
 
+def test_single_precision_stresses_and_forcing(host_single, config):
+    """REAL = float: single-precision error in the stresses and in the forcings, none in
+    the viscous part of the right-hand sides."""
+    s = Solver(config(nx=8, ny=12, nz=25), np)
+    f = _fields(s, 7)
+    five = kernels.Stresses(np, host_single, _fft, s.Nx, s.Ny, s.Nz, s.Nxd, s.Nyd,
+                            ctype=np.complex64)(*f[:3])
+    ref = s.stresses(*f[:3])
+    for x, r in zip(five, _five(ref)):
+        assert x.dtype == np.complex64
+        _close(x, r, 2e-6)
+    lam, a, b = _RK_C[1] / s.dt, _RK_A[1], _RK_B[1]
+    stencils = kernels.stencil_table(s.D0_b, s.D1_b, s.D2_b, s.D4_b)
+    for amp, tol in ((1.0, 5e-6), (0.0, 1e-13)):
+        S = [np.ascontiguousarray(amp * x).astype(np.complex64) for x in five]
+        out = [np.empty_like(f[0]) for _ in range(4)]
+        host_single("rhs", s.Nmodes, s._kx, s._ky, stencils, *S, *f[3:], *out,
+                    lam, s.nu, a, b, 0.0, 0.0, s.Nmodes, s.Nz, s.Nky)
+        for x, r in zip(out, s._assemble([amp * x for x in ref], *f[3:], lam, a, b)):
+            assert np.abs(x - r).max() <= tol * max(np.abs(r).max(), 1e-300)
+
+
+def test_mixed_needs_the_gpu_kernels(config):
+    c = config(); c.precision = "mixed"
+    with pytest.raises(ValueError):
+        Solver(c, np)
+
+
 def test_steps_match_reference(host, config, random_state):
     """Ten whole steps with the fused kernels in place of the array code."""
     ref, s = Solver(config(), np), Solver(config(), np)
@@ -129,8 +166,8 @@ def test_gpu_step_matches_reference(config, random_state, mode):
     except cp.cuda.runtime.CUDARuntimeError:
         pytest.skip("no GPU")
     out = []
-    for kind in ("reference", "fused"):
-        c = config(mode, nx=16, ny=16, nz=33); c.kernels = kind
+    for kind, precision in (("reference", "double"), ("fused", "double"), ("fused", "mixed")):
+        c = config(mode, nx=16, ny=16, nz=33); c.kernels, c.precision = kind, precision
         s = Solver(c, cp)
         assert s.fused == (kind == "fused")
         st = {k: cp.asarray(x) for k, x in random_state(s).items()}
@@ -138,4 +175,6 @@ def test_gpu_step_matches_reference(config, random_state, mode):
             st = s.step(st)
         out.append({k: x.get() for k, x in st.items()})
     for k in ("u", "v", "w", "zeta"):
+        assert out[2][k].dtype == np.complex128
         _close(out[1][k], out[0][k], 1e-10)
+        _close(out[2][k], out[0][k], 1e-4)

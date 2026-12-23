@@ -74,6 +74,9 @@ class Config:
     # Wall-normal kernels on the GPU: "fused" (kernels.py) or "reference" (one array
     # operation at a time, what the CPU runs). Same discretisation, equal to rounding.
     kernels: str = "fused"
+    # "double", or "mixed": transforms, products and the stencils on the stresses in
+    # single precision; evolved fields, viscous terms and solves in double. GPU, fused.
+    precision: str = "double"
 
 
 def validate_config(cfg: "Config") -> None:
@@ -81,6 +84,8 @@ def validate_config(cfg: "Config") -> None:
         raise ValueError(f"mode must be 'performance' or 'memory', got {cfg.mode!r}")
     if cfg.kernels not in ("fused", "reference"):
         raise ValueError(f"kernels must be 'fused' or 'reference', got {cfg.kernels!r}")
+    if cfg.precision not in ("double", "mixed"):
+        raise ValueError(f"precision must be 'double' or 'mixed', got {cfg.precision!r}")
 
 
 def load_config(path: str) -> Config:
@@ -97,6 +102,7 @@ def load_config(path: str) -> Config:
         amp     = raw.get("amp", 0.05),
         mode    = raw.get("mode", "performance"),
         kernels = raw.get("kernels", "fused"),
+        precision = raw.get("precision", "double"),
     )
     validate_config(cfg)
     return cfg

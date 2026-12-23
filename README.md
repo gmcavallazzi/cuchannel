@@ -123,8 +123,15 @@ steps). NVIDIA GB10 at 715 MHz, performance mode, ms per step:
 |---|---|--:|--:|--:|--:|--:|
 | 128³ | reference | 329 | 216 | 54 | 12 | 47 |
 | 128³ | fused | 93 | 68 | 11 | 12 | 3 |
+| 128³ | fused, `precision: mixed` | 39 | 15 | 10 | 12 | 3 |
 | 192³ | reference | 1224 | 808 | 179 | 42 | 198 |
 | 192³ | fused | 326 | 241 | 32 | 42 | 10 |
+| 192³ | fused, `precision: mixed` | 148 | 58 | 36 | 42 | 10 |
+
+`precision: mixed` runs the transforms, the products and the stencils on the stresses in
+single precision; the evolved fields, the viscous terms and the implicit solves stay in
+double (the default everywhere). On a turbulent 128³ field at Re_τ ≈ 180 one substep then
+differs from double precision by 2e-7 in $w$ and 2e-6 in $\zeta$ (relative, maximum).
 
 The two tables above were measured at a higher GPU clock, so their times do not compare
 with these. With the fused kernels the two modes use the same memory (about 1.4 GB at

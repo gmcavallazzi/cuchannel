@@ -199,10 +199,14 @@ class Solver:
         # --- fused column kernels (GPU): same discretisation, see kernels.py ---
         self._kx, self._ky = xp.asarray(kx), xp.asarray(ky)
         self.fused = self._fuse and cfg.kernels == "fused"
+        if cfg.precision == "mixed" and not self.fused:
+            raise ValueError("precision: mixed needs a GPU and kernels: fused")
         if self.fused:
-            self._run = kernels.compile_gpu(xp)
+            mixed = cfg.precision == "mixed"
+            self._run = kernels.compile_gpu(xp, "float" if mixed else "double")
             self._stresses = kernels.Stresses(xp, self._run, kernels.StridedFFT(), nx, ny, self.Nz,
-                                              self.Nxd, self.Nyd, hold_all=self.perf)
+                                              self.Nxd, self.Nyd, hold_all=self.perf,
+                                              ctype=np.complex64 if mixed else np.complex128)
             self._stencils = xp.asarray(kernels.stencil_table(
                 *(self._band_diags(m, np) for m in (d0m, d1m, d2m, d4m))))
             self._deriv = xp.asarray(kernels.derivative_table(self.C, nz))

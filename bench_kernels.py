@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Time the fused column kernels against the reference array code, and compare the fields.
+"""Time the fused kernels, double and mixed, against the reference code; compare the fields.
 
     python bench_kernels.py configs/cube128_re180.yaml [steps] [--n 192]
 
@@ -45,8 +45,9 @@ def clock():
 
 
 cases = {}
-for name in ("reference", "fused"):
-    c = copy.deepcopy(cfg); c.kernels = name
+for name, kind, precision in (("reference", "reference", "double"), ("fused", "fused", "double"),
+                              ("fused, mixed", "fused", "mixed")):
+    c = copy.deepcopy(cfg); c.kernels, c.precision = kind, precision
     s = Solver(c, cp)
     if not cases:                                    # one start field for all
         start = (cio.initial_field(s, c, cp) if c.init == "perturb" else cio.load_restart(c.init, s, cp))
