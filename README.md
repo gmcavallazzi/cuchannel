@@ -117,16 +117,16 @@ Peak GPU memory (NVML, MB) — both modes now scale ∝ n³ and 256³ fits in bo
 `kernels: fused` (default on the GPU) runs `cuchannel/kernels.py`; `kernels: reference`
 runs the same discretization one array operation at a time, which is also what the CPU
 backend does. The two agree to rounding (relative difference below 1e-13 after a few
-steps). NVIDIA GB10 at 715 MHz, performance mode, ms per step:
+steps, both in double). NVIDIA GB10 at 710–720 MHz, performance mode, ms per step:
 
 | grid | kernels | step | stresses | right-hand sides | solves | recover u, v |
 |---|---|--:|--:|--:|--:|--:|
-| 128³ | reference | 329 | 216 | 54 | 12 | 47 |
-| 128³ | fused | 93 | 68 | 11 | 12 | 3 |
-| 128³ | fused, `precision: mixed` | 39 | 15 | 10 | 12 | 3 |
-| 192³ | reference | 1224 | 808 | 179 | 42 | 198 |
-| 192³ | fused | 326 | 241 | 32 | 42 | 10 |
-| 192³ | fused, `precision: mixed` | 148 | 58 | 36 | 42 | 10 |
+| 128³ | reference | 327 | 215 | 54 | 12 | 46 |
+| 128³ | fused | 87 | 67 | 11 | 5 | 3 |
+| 128³ | fused, `precision: mixed` | 33 | 15 | 9 | 5 | 3 |
+| 192³ | reference | 1217 | 803 | 178 | 42 | 197 |
+| 192³ | fused | 305 | 242 | 32 | 20 | 10 |
+| 192³ | fused, `precision: mixed` | 127 | 58 | 36 | 20 | 10 |
 
 `precision: mixed` runs the transforms, the products and the stencils on the stresses in
 single precision; the evolved fields, the viscous terms and the implicit solves stay in
@@ -134,8 +134,8 @@ double (the default everywhere). On a turbulent 128³ field at Re_τ ≈ 180 one
 differs from double precision by 2e-7 in $w$ and 2e-6 in $\zeta$ (relative, maximum).
 
 The two tables above were measured at a higher GPU clock, so their times do not compare
-with these. With the fused kernels the two modes use the same memory (about 1.4 GB at
-128³) and `performance` is 3% faster.
+with these. With the fused kernels in mixed precision a 128³ run takes about 1.0 GB in
+either mode, and `performance` is 2% faster.
 
 ## Governing equations and numerical method
 
@@ -211,8 +211,9 @@ iteration, no extra solve.
   forward/back **kernel** (real & imaginary parts as independent right-hand sides;
   mode-fastest layout for coalesced reads).
 - **Fused kernels** (`cuchannel/kernels.py`): one launch per substep forms all the
-  wall-normal stencils and both right-hand sides, and one recovers $u,v$, with
-  $\partial_z w$ from a banded compact solve.
+  wall-normal stencils and both right-hand sides, one solves each implicit system along
+  the contiguous $z$ axis with five factors per point and no division, and one recovers
+  $u,v$, with $\partial_z w$ from a banded compact solve.
 - **Eight transforms per substep**: $h_v$ and $h_\zeta$ only see $uu-ww$ and $vv-ww$, the
   trace being absorbed by the pressure, so five stresses are enough. $z$ stays contiguous
   (strided FFTs, no transposes), only the resolved columns are transformed in $y$, and

@@ -81,6 +81,23 @@ def test_rhs_matches_reference(host, config, nz, cfr):
 
 
 @pytest.mark.parametrize("nz", [24, 25, 26, 27])
+@pytest.mark.parametrize("kind", ["os", "squire"])
+def test_solve_matches_reference(host, config, nz, kind):
+    s = Solver(config(nz=nz, nx=8, ny=12), np)
+    b, = _fields(s, 1)
+    keep = b.copy()
+    for k in range(3):
+        bf, sc = (s._bf_os[k], s._sc_os[k]) if kind == "os" else (s._bf_sq[k], s._sc_sq[k])
+        x = np.full_like(b, np.nan)
+        host("solve", s.Nmodes, *kernels.solve_table(np, bf, sc), b, x, s.Nmodes, s.Nz)
+        r = s._solve_banded(bf, sc, b)
+        # mode by mode: the solutions span many orders of magnitude
+        err = np.abs(x - r).max(-1) / np.abs(r).max(-1)
+        assert err.max() < 1e-9
+    assert np.array_equal(b, keep)
+
+
+@pytest.mark.parametrize("nz", [24, 25, 26, 27])
 def test_recover_matches_reference(host, config, nz):
     s = Solver(config(nz=nz, nx=8, ny=12), np)
     w, zeta = _fields(s, 2)
@@ -149,7 +166,14 @@ def test_steps_match_reference(host, config, random_state):
         u, v = np.empty_like(w), np.empty_like(w)
         host("recover", s.Nmodes, s._kx, s._ky, deriv, w, zeta, u, v, s.Nmodes, s.Nz, s.Nky)
         return u, v
-    s._assemble, s._recover_uv = assemble, recover
+    tables = {id(bf): kernels.solve_table(np, bf, sc)
+              for bf, sc in zip(s._bf_os + s._bf_sq, s._sc_os + s._sc_sq)}
+
+    def solve(bf, sc, rhs):
+        x = np.empty_like(rhs)
+        host("solve", s.Nmodes, *tables[id(bf)], rhs, x, s.Nmodes, s.Nz)
+        return x
+    s._assemble, s._recover_uv, s._solve_banded = assemble, recover, solve
     s.stresses = kernels.Stresses(np, host, _fft, s.Nx, s.Ny, s.Nz, s.Nxd, s.Nyd)
     a = random_state(ref); b = {k: x.copy() for k, x in a.items()}
     for _ in range(10):

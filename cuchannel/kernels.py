@@ -1,9 +1,12 @@
 """Fused GPU kernels: the wall-normal work of a substep, and the dealiased stresses.
 
-Wall-normal, two launches per substep
--------------------------------------
+Wall-normal, four launches per substep
+--------------------------------------
 `rhs`      all z-stencils of a substep: from the stresses, w and ζ to the explicit
            forcings Hw, Hz and the right-hand sides of the OS and Squire solves.
+`solve`    one OS or Squire system per mode, from its banded LU factors. The operators are
+           pentadiagonal except for the first and the last row, whose closures reach four
+           levels: five factors per point and four more per mode, no division.
 `recover`  dw/dz by a banded compact solve, then u and v.
 
 One thread per Fourier mode walks its z-column, the contiguous axis, loading TILE levels
@@ -138,6 +141,57 @@ FN void rhs_column(long m, int N, int NKY, const double* kx, const double* ky, c
     for (int j = 0; j < 4; j++) {
       P[j] = P[j + TILE]; Q[j] = Q[j + TILE]; R[j] = R[j + TILE];
       S[j] = S[j + TILE]; W[j] = W[j + TILE]; Z[j] = Z[j + TILE];
+    }
+  }
+}
+
+// lo: (M, N, 3) = g, l1, l2 and up: (M, N, 2) = u1, u2, scaled so that U has a unit
+// diagonal, g the scale of the right-hand side; ends: (M, 4) = l3, l4 of the last row, u3, u4
+// of the first. Real factors, complex right-hand side.
+FN void solve_column(long m, int N, const double* lo, const double* up, const double* ends,
+                     const c2* b, c2* x) {
+  const long o = m * N;
+  lo += 3 * o; up += 2 * o; ends += 4 * m; b += o; x += o;
+  c2 y1 = {0.0, 0.0}, y2 = {0.0, 0.0};
+  for (int i0 = 0; i0 < N; i0 += TILE) {             // up: L
+    c2 B[TILE]; double G[TILE], L1[TILE], L2[TILE];
+    UNROLL
+    for (int j = 0; j < TILE; j++) {
+      const int i = i0 + j;
+      B[j] = rd(b, i, N);
+      const bool in = i < N;
+      G[j] = in ? lo[3 * i] : 0.0; L1[j] = in ? lo[3 * i + 1] : 0.0; L2[j] = in ? lo[3 * i + 2] : 0.0;
+    }
+    UNROLL
+    for (int j = 0; j < TILE; j++) {
+      const int i = i0 + j;
+      if (i >= N) break;
+      c2 y = {G[j] * B[j].re, G[j] * B[j].im};
+      ACC(y, -L1[j], y1) ACC(y, -L2[j], y2)
+      if (i == N - 1) { ACC(y, -ends[0], x[N - 4]) ACC(y, -ends[1], x[N - 5]) }
+      y2 = y1; y1 = y;
+      x[i] = y;
+    }
+  }
+  c2 x1 = {0.0, 0.0}, x2 = {0.0, 0.0};
+  for (int i0 = ((N - 1) / TILE) * TILE; i0 >= 0; i0 -= TILE) {   // down: U
+    c2 Y[TILE]; double U1[TILE], U2[TILE];
+    UNROLL
+    for (int j = 0; j < TILE; j++) {
+      const int i = i0 + j;
+      Y[j] = rd(x, i, N);
+      const bool in = i < N;
+      U1[j] = in ? up[2 * i] : 0.0; U2[j] = in ? up[2 * i + 1] : 0.0;
+    }
+    UNROLL
+    for (int j = TILE - 1; j >= 0; j--) {
+      const int i = i0 + j;
+      if (i >= N) continue;
+      c2 y = Y[j];
+      ACC(y, -U1[j], x1) ACC(y, -U2[j], x2)
+      if (i == 0) { ACC(y, -ends[2], x[3]) ACC(y, -ends[3], x[4]) }
+      x2 = x1; x1 = y;
+      x[i] = y;
     }
   }
 }
@@ -279,6 +333,10 @@ KERNEL rhs(const double* R_ kx, const double* R_ ky, const double* R_ D,
   LAUNCH(rhs_column(m, N, NKY, kx, ky, D, uu, uv, vv, uw, vw, w, ze, old_w, old_z,
                     Hw, Hz, rhs_w, rhs_z, lam, nu, a, b, px, py))
 }
+KERNEL solve(const double* R_ lo, const double* R_ up, const double* R_ ends,
+             const c2* R_ b, c2* R_ x, int M, int N) {
+  LAUNCH(solve_column(m, N, lo, up, ends, b, x))
+}
 KERNEL recover(const double* R_ kx, const double* R_ ky, const double* R_ F,
                const c2* R_ w, const c2* R_ ze, c2* R_ u, c2* R_ v, int M, int N, int NKY) {
   LAUNCH(recover_column(m, N, NKY, kx, ky, F, w, ze, u, v))
@@ -308,6 +366,20 @@ KERNEL difference(const r2* a, const r2* w, r2* R_ out, int M) { LAUNCH(out[m] =
 def stencil_table(D0, D1, D2, D4):
     """(Nz, 20) coefficients of `rhs` from the four (5, Nz) band arrays."""
     return np.ascontiguousarray(np.concatenate([D0, D1, D2, D4]).T)
+
+
+def solve_table(xp, Bf, sc):
+    """(lo, up, ends) of `solve` from equilibrated LU factors: Bf (9, N, M), unit L below
+    band 4, U from band 4 up, and the row scales sc (N, M)."""
+    N, M = sc.shape
+    d = Bf[4]
+    low = lambda r: xp.concatenate([xp.zeros((r, M)), Bf[4 - r, r:] * d[:-r] / d[r:]])
+    if float(max(abs(Bf[:2, :-1]).max(), abs(Bf[7:, 1:]).max())) != 0.0:
+        raise RuntimeError("OS/Squire factors are not pentadiagonal inside the domain")
+    lo = xp.ascontiguousarray(xp.stack([sc / d, low(1), low(2)]).transpose(2, 1, 0))
+    up = xp.ascontiguousarray(xp.stack([Bf[5] / d, Bf[6] / d]).transpose(2, 1, 0))
+    ends = xp.stack([low(3)[-1], low(4)[-1], Bf[7, 0] / d[0], Bf[8, 0] / d[0]], axis=1)
+    return lo, up, xp.ascontiguousarray(ends)
 
 
 def derivative_table(C, nz):

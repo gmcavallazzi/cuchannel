@@ -573,6 +573,8 @@ class Solver:
                 B = self._assemble_bands(kind, lam)           # raw bands, no dense
                 bf, sc = self._factor_banded(B)
                 worst = max(worst, self._guard_residual(B, bf, sc, rng))
+                if self.fused:                                # five bands, column-wise
+                    bf, sc = kernels.solve_table(xp, bf, sc), None
                 bf_list[s], sc_list[s] = bf, sc
             # CFR: mean (0,0)-mode response to a unit pressure gradient — the
             # k²=0 Squire operator (a single mode, tiny dense solve).
@@ -596,9 +598,14 @@ class Solver:
     def _solve_banded(self, bf, sc, rhs):
         """Apply precomputed banded LU factors to rhs (Nkx,Nky,Nz) complex.
         Real and imag are solved as 2·Nmodes independent systems sharing `bf`.
-        GPU: one fused RawKernel launch; CPU: a vectorised forward/back sweep."""
+        GPU: one fused RawKernel launch; CPU: a vectorised forward/back sweep.
+        With the fused kernels `bf` is the tuple of kernels.solve_table (and sc None)."""
         xp = self.xp
         N, M = self.Nz, self.Nmodes
+        if self.fused:
+            x = xp.empty_like(rhs)
+            self._run("solve", M, *bf, rhs, x, M, N)
+            return x
         b = rhs.reshape(M, N)
         if self._fuse:                                        # GPU RawKernel path
             nsys = 2 * M
