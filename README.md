@@ -10,14 +10,10 @@ or constant-pressure-gradient (CPG) forcing.
 It runs in **two GPU modes that compute exactly the same thing**, optimized for
 opposite ends of the speed/memory trade:
 
-- **`performance`** — *spend memory to go faster.* Persistent, preallocated work
-  buffers; the 3/2-dealiased FFT pad buffers are reused (zeroed once, only the
-  low modes overwritten); the six symmetric stress products are formed together;
-  the cupy memory pool is left to grow.
-- **`memory`** — *give memory back whenever it costs little speed.* The dealiased
-  stress products are formed one at a time (one resident, not six) and no
-  persistent pad buffers are kept — lowering the per-step working set for 3–4%
-  slower stepping.
+- **`performance`** — *spend memory to go faster.* The five dealiased stress products
+  are formed together, in one kernel launch.
+- **`memory`** — *give memory back whenever it costs little speed.* The products are
+  formed and transformed one at a time, for 3–4% slower stepping.
 
 Both modes assemble the OS/Squire LU factors **directly in banded form** from the
 compact stencils (never forming the dense `(Nmodes,Nz,Nz)` operator), so the
@@ -25,8 +21,8 @@ factor build is `O(Nz·Nmodes) ∝ n³` and there is no large build-time transie
 either mode.
 
 The two modes are **numerically identical** — same floating-point operations, only
-buffer management and product ordering differ — verified bit-for-bit in
-`tests/test_modes.py`.
+buffer management and product ordering differ — and give bit-identical fields
+(`tests/test_modes.py`).
 
 ## Why two modes
 
@@ -41,8 +37,10 @@ operator). The performance mode's edge is modest (3–4% faster) and it costs up
 ## Installation
 
 ```bash
+git clone https://github.com/gmcavallazzi/cuchannel.git
+cd cuchannel
 pip install -e .                 # core (numpy, scipy, pyyaml) — CPU/test path
-pip install cupy-cuda12x         # GPU runtime: the cupy wheel matching your CUDA
+pip install cupy-cuda13x         # GPU runtime, for CUDA 13; cupy-cuda12x for CUDA 12
 pip install -e .[bench]          # optional: nvidia-ml-py for the GPU-memory readout
 ```
 Pure Python — no build step. The CPU/numpy backend runs everywhere (used by the
@@ -88,7 +86,7 @@ These are staggered velocity fields saved by
 codes works, on any grid: `init` keeps the Fourier modes both grids resolve, interpolates
 in z and forms w and ζ. Use the box of the field, or it is stretched.
 
-A cuchannel restart is read as it is, on the same grid. For a finer grid:
+A cuChannel restart is read as it is, on the same grid. For a finer grid:
 ```bash
 python make_init.py your_restart.npz configs/channel128_re180.yaml output/init.npz
 # then set `init: output/init.npz` in the yaml
@@ -203,10 +201,8 @@ iteration, no extra solve.
 ### What makes it fast (and lean)
 - **Velocity–vorticity** → no pressure solve, two evolved scalars instead of four.
 - **Banded compact operators** → $O(N_z)$. The implicit OS/Squire operators are
-  row-equilibrated so a **pivot-free banded LU** matches the dense solve to machine
-  precision; factors are stored as $O(N_z)$ bands and applied by a single fused
-  forward/back **kernel** (real & imaginary parts as independent right-hand sides;
-  mode-fastest layout for coalesced reads).
+  row-equilibrated, so a **pivot-free banded LU** is accurate enough (its residual is
+  checked at every build). Real and imaginary parts share the factors.
 - **Fused kernels** (`cuchannel/kernels.py`): one launch per substep forms all the
   wall-normal stencils and both right-hand sides, one solves each implicit system along
   the contiguous $z$ axis with five factors per point and no division, and one recovers
@@ -218,13 +214,12 @@ iteration, no extra solve.
 - **Direct banded assembly** of those factors from the stencils — the dense
   $(N_\text{modes},N_z,N_z)$ operator is never formed, so the factor build is $O(n^3)$,
   not $O(n^4)$ (this is what lets large grids fit).
-- **Batched over all Fourier modes** (one kernel), **fused elementwise kernels** for
-  the RHS assembly / divergence-form nonlinear / stress products (no temporaries).
+- **Batched over all Fourier modes**: one thread per mode, all in one launch.
 - **Spectral (Parseval) statistics:** $x$–$y$ averages come straight from the
   coefficients ($\langle f g\rangle(z)=\sum_{\alpha,\beta} w_\alpha\,\mathrm{Re}(\hat f\hat g^{*})$),
   with no inverse transform.
-- **Device-resident inner loop:** diagnostics computed in spectral space, no
-  per-step host synchronization.
+- **Device-resident inner loop:** no host synchronization within a step; the
+  constant-flow-rate pressure gradient stays on the GPU too.
 - **Dual mode** (performance / memory): identical numerics, different buffer strategy.
 
 ### References
@@ -238,7 +233,7 @@ iteration, no extra solve.
 ## Layout
 
 ```
-cuchannel/      package: config, compact (mesh+stencils), transform (FFT+stats),
+cuchannel/       package: config, compact (mesh+stencils), transform (FFT+stats),
                  kernels (fused GPU kernels), solver (mode-aware), io (restart I/O)
 main.py          run a simulation from a yaml
 speedtest.py     time per step from developed fields, results in speedtest.jsonl
@@ -252,5 +247,5 @@ pyproject.toml · LICENSE (MIT)
 ```
 
 Set the mode with `mode: performance` / `mode: memory` in the yaml (default
-`performance`). The CPU/numpy backend works for testing; the modes differ only in
-the GPU buffer strategy and are verified bit-identical.
+`performance`). The CPU/numpy backend works for testing; `kernels` and
+`precision` are set in the yaml too (see the benchmark).
