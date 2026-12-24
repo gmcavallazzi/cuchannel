@@ -16,7 +16,7 @@ opposite ends of the speed/memory trade:
   the cupy memory pool is left to grow.
 - **`memory`** — *give memory back whenever it costs little speed.* The dealiased
   stress products are formed one at a time (one resident, not six) and no
-  persistent pad buffers are kept — lowering the per-step working set for ~8%
+  persistent pad buffers are kept — lowering the per-step working set for 3–4%
   slower stepping.
 
 Both modes assemble the OS/Squire LU factors **directly in banded form** from the
@@ -26,7 +26,7 @@ either mode.
 
 The two modes are **numerically identical** — same floating-point operations, only
 buffer management and product ordering differ — verified bit-for-bit in
-`tests/test_modes_identical.py`.
+`tests/test_modes.py`.
 
 ## Why two modes
 
@@ -34,10 +34,9 @@ The solver is already lean: it evolves two scalars (`w`, `ζ`) instead of three
 velocities + pressure (no pressure Poisson solve), uses **banded** compact
 operators (`O(N_z)`, not a dense `O(N_z²)` inverse), reconstructs `u, v`
 algebraically only when needed, and builds its factors band-directly (no dense
-operator). The per-step cost is **compute-bound** (nonlinear FFTs ~78%), so the
-performance mode's edge is modest (~8% faster) and it costs ~1.2× the GPU memory
-of the memory mode. Both modes scale ∝ n³ in memory, so both reach large grids
-(256³ at ~12 GB on the GB10) — the memory mode just sits a bit lower throughout.
+operator). The performance mode's edge is modest (3–4% faster) and it costs up to
+1.1× the GPU memory of the memory mode (see the benchmark below). Both modes scale
+∝ n³ in memory.
 
 ## Installation
 
@@ -53,10 +52,13 @@ tests); the GPU path needs cupy.
 
 ```bash
 # run a simulation (self-contained: default IC is a perturbed laminar mean)
-python main.py configs/cube128_re180.yaml          # mode set in the yaml
+python main.py configs/channel128_re180.yaml       # mode set in the yaml
+
+# time a step from a developed field (idle GPU; downloads the field) -> speedtest.jsonl
+python speedtest.py
 
 # benchmark both modes (idle GPU recommended)
-python bench.py configs/cube128_re180.yaml 50      # -> bench_report.md, bench_results.json
+python bench.py configs/channel128_re180.yaml 50   # -> bench_report.md, bench_results.json
 python bench_sweep.py                              # grid-size sweep -> bench_sweep_report.md
 
 # tests (no GPU needed, a few seconds; one more test runs if there is a GPU)
@@ -88,76 +90,49 @@ in z and forms w and ζ. Use the box of the field, or it is stretched.
 
 A cuchannel restart is read as it is, on the same grid. For a finer grid:
 ```bash
-python make_init.py your_restart.npz configs/cube128_re180.yaml output/init.npz
+python make_init.py your_restart.npz configs/channel128_re180.yaml output/init.npz
 # then set `init: output/init.npz` in the yaml
 ```
 
-## Benchmark — 128×128×128, Re_τ ≈ 180
+## Benchmark
 
-Hardware: NVIDIA GB10, with `kernels: reference`. `bench.py` writes the full report to `bench_report.md`.
-**The memory number that matters is the actual per-process GPU footprint from
-NVML** (what triggers OOM), sampled at its peak by a background thread. A cupy
-memory hook also counts *live allocated* bytes, but that under-reports the real
-footprint — cuFFT workspace + CUDA context live outside cupy's pool, and NVML sees
-them too. Headline:
+One NVIDIA GeForce RTX 3080 (10 GB), fused kernels, constant flow rate, from developed
+turbulent fields, at fixed `dt` and without output, statistics or CFL checks:
 
-| metric | performance | memory |
-|---|--:|--:|
-| ms / step | 152 | 164 |
-| steps / s | 6.6 | 6.1 |
-| ms / step — nonlinear (×3) · solve (×6) · recover (×3) | 39·9·16 | 43·9·16 |
-| per-step stats accumulate (Parseval) | 13.2 ms (8.7%) | 13.4 ms (8.2%) |
-| ↳ vs old physical-IFFT stats | 19.6 ms (1.5× slower) | 19.7 ms |
-| **GPU memory, NVML peak (MB)** | **1937** | **1639** |
-| cupy-allocator estimate, steady (MB) | 1509 | 1226 |
-| restart save · stats-dump (ms/write) | 903 · 0.9 | 899 · 1.1 |
+| case | grid | mode | precision | ms/step | ns/point | GPU memory (GB) |
+|---|---|---|---|--:|--:|--:|
+| Re_τ = 180 | 192 × 192 × 256 | performance | double | 145.1 | 15.4 | 4.8 |
+| | | performance | mixed | 83.1 | 8.8 | 3.7 |
+| | | memory | double | 151.2 | 16.0 | 4.3 |
+| | | memory | mixed | 85.6 | 9.1 | 3.7 |
+| Re_τ = 395 | 384 × 256 × 200 | performance | double | 352.7 | 17.9 | 8.9 |
+| | | performance | mixed | 200.7 | 10.2 | 7.5 |
+| | | memory | double | 364.8 | 18.6 | 8.7 |
+| | | memory | mixed | 207.2 | 10.5 | 7.3 |
 
-**Performance is 1.08× faster per step for ~1.2× the real GPU memory** (1937 vs
-1639 MB). There is no longer a separate build spike: the OS/Squire factors are
-assembled **directly in banded form** from the compact stencils, so the build is
-`O(Nz·Nmodes)` (∝ n³, the factor size) instead of forming the dense
-`(Nmodes,Nz,Nz)` operator (∝ n⁴) — peak == steady for both modes. The step is
-compute-bound (nonlinear FFTs ~78%), which is why the speed gap is small. Note: a
-full-field restart is ~0.9 s to write — accumulate stats in memory each step
-(cheap, the Parseval path) and dump the small series periodically; don't
-checkpoint fields every step.
+GPU memory is that of the whole process, as `nvidia-smi` reports it. A step has three
+substeps. Its parts at Re_τ = 180 in performance mode, ms per step:
 
-### Grid-size scaling (one fixed field, reinterpolated; `bench_sweep.py`)
-
-Peak GPU memory (NVML, MB) — both modes now scale ∝ n³ and 256³ fits in both:
-
-| grid | perf ms/step | mem ms/step | perf GPU | mem GPU |
+| precision | stresses (FFTs) | right-hand sides | implicit solves | recover u, v |
 |---|--:|--:|--:|--:|
-| 96³  | 54  | 57  | 1043  | 941  |
-| 128³ | 153 | 164 | 1988  | 1710 |
-| 160³ | 323 | 348 | 3533  | 2996 |
-| 192³ | 555 | 593 | 5836  | 4912 |
-| 256³ | 1351 | 1444 | 13291 | 11113 |
+| double | 86 | 32 | 17 | 10 |
+| mixed | 24 | 32 | 17 | 10 |
 
-### Fused and reference kernels (`bench_kernels.py`)
+To measure another GPU:
 
-`kernels: fused` (default on the GPU) runs `cuchannel/kernels.py`; `kernels: reference`
-runs the same discretization one array operation at a time, which is also what the CPU
-backend does. The two agree to rounding (relative difference below 1e-13 after a few
-steps, both in double). NVIDIA GB10 at 710–720 MHz, performance mode, ms per step:
-
-| grid | kernels | step | stresses | right-hand sides | solves | recover u, v |
-|---|---|--:|--:|--:|--:|--:|
-| 128³ | reference | 327 | 215 | 54 | 12 | 46 |
-| 128³ | fused | 87 | 67 | 11 | 5 | 3 |
-| 128³ | fused, `precision: mixed` | 33 | 15 | 9 | 5 | 3 |
-| 192³ | reference | 1217 | 803 | 178 | 42 | 197 |
-| 192³ | fused | 305 | 242 | 32 | 20 | 10 |
-| 192³ | fused, `precision: mixed` | 127 | 58 | 36 | 20 | 10 |
+```bash
+python speedtest.py re180 re395 --mode performance memory --stages   # the tables above
+```
 
 `precision: mixed` runs the transforms, the products and the stencils on the stresses in
 single precision; the evolved fields, the viscous terms and the implicit solves stay in
 double (the default everywhere). On a turbulent 128³ field at Re_τ ≈ 180 one substep then
 differs from double precision by 2e-7 in $w$ and 2e-6 in $\zeta$ (relative, maximum).
 
-The two tables above were measured at a higher GPU clock, so their times do not compare
-with these. With the fused kernels in mixed precision a 128³ run takes about 1.0 GB in
-either mode, and `performance` is 2% faster.
+`kernels: fused` (default on the GPU) runs `cuchannel/kernels.py`; `kernels: reference`
+runs the same discretization one array operation at a time, which is also what the CPU
+backend does. The two agree to rounding (relative difference below 1e-13 after a few
+steps, both in double); `bench_kernels.py` compares them.
 
 ## Governing equations and numerical method
 
@@ -266,11 +241,12 @@ iteration, no extra solve.
 cuchannel/      package: config, compact (mesh+stencils), transform (FFT+stats),
                  kernels (fused GPU kernels), solver (mode-aware), io (restart I/O)
 main.py          run a simulation from a yaml
+speedtest.py     time per step from developed fields, results in speedtest.jsonl
 bench.py         dual-mode benchmark (timing breakdown, stats overhead, memory, I/O)
 bench_sweep.py   grid-size sweep of both modes
 bench_kernels.py fused against reference kernels: timing and agreement
 make_init.py     (optional) regrid a turbulent restart onto a target grid
-configs/         cube128_re180.yaml, channel_re180.yaml (from a turbulent field)
+configs/         channel128_re180.yaml, channel_re180.yaml (from a turbulent field)
 tests/           numerics / dual-mode / kernel / start-field / config tests (CPU, a few seconds)
 pyproject.toml · LICENSE (MIT)
 ```

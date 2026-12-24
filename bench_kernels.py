@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Time the fused kernels, double and mixed, against the reference code; compare the fields.
 
-    python bench_kernels.py configs/cube128_re180.yaml [steps] [--n 192]
+    python bench_kernels.py configs/channel128_re180.yaml [steps] [--n 192]
 
 Needs an idle GPU. Prints ms per step and per part (median of alternating rounds), and
 the relative difference between the two after the timed steps from the same field.
@@ -19,7 +19,7 @@ from cuchannel.config import load_config
 from cuchannel.solver import Solver, _RK_A, _RK_B, _RK_C
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-ap.add_argument("config", nargs="?", default="configs/cube128_re180.yaml")
+ap.add_argument("config", nargs="?", default="configs/channel128_re180.yaml")
 ap.add_argument("steps", nargs="?", type=int, default=10)
 ap.add_argument("--n", type=int, help="use an n^3 grid")
 ap.add_argument("--rounds", type=int, default=3)

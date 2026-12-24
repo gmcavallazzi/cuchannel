@@ -22,8 +22,8 @@ from cuchannel.config import load_config
 from cuchannel import compact, io as cio
 
 src = sys.argv[1] if len(sys.argv) > 1 else "../chanDNS/output/cfr_hi_restart.npz"
-cfgp = sys.argv[2] if len(sys.argv) > 2 else "configs/cube128_re180.yaml"
-out = sys.argv[3] if len(sys.argv) > 3 else "output/cube128_re180_init.npz"
+cfgp = sys.argv[2] if len(sys.argv) > 2 else "configs/channel128_re180.yaml"
+out = sys.argv[3] if len(sys.argv) > 3 else "output/channel128_re180_init.npz"
 
 cfg = load_config(cfgp)
 nx, ny, nz = cfg.grid.nx, cfg.grid.ny, cfg.grid.nz

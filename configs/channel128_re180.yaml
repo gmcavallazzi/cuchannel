@@ -4,7 +4,7 @@
 #   CFR (constant flow rate): re is the bulk Reynolds number, target bulk = 1.
 # init: "perturb" = laminar mean + small wall-vanishing noise (self-contained, no
 # external file). For a developed turbulent start, regrid your own restart with
-# make_init.py and set `init: output/cube128_re180_init.npz`.
+# make_init.py and set `init: output/channel128_re180_init.npz`.
 physics:
   re: 2835.1               # Re_bulk (bulk units) -> Re_tau ~ 180
 domain:

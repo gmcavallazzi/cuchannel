@@ -9,6 +9,7 @@ dist/
 # run outputs and generated artifacts
 output/
 *.npz
+speedtest.jsonl
 bench_results.json
 bench_report.md
 bench_sweep_results.json

@@ -15,7 +15,7 @@ from cuchannel.config import load_config
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("config", nargs="?", default="configs/cube128_re180.yaml")
+    ap.add_argument("config", nargs="?", default="configs/channel128_re180.yaml")
     args = ap.parse_args()
     cfg = load_config(args.config)
 

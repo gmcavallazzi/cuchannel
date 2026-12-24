@@ -26,7 +26,7 @@ import numpy as np
 from cuchannel.config import load_config
 from cuchannel import transform as T
 
-cfgp = sys.argv[1] if len(sys.argv) > 1 else "configs/cube128_re180.yaml"
+cfgp = sys.argv[1] if len(sys.argv) > 1 else "configs/channel128_re180.yaml"
 N = int(sys.argv[2]) if len(sys.argv) > 2 else 50
 WARMUP = 5
 
