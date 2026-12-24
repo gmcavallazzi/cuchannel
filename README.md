@@ -1,4 +1,4 @@
-# cuchannel
+# cuChannel
 
 A compact, GPU-resident **direct numerical simulation** of incompressible plane
 channel flow, in the velocity–vorticity (Orr–Sommerfeld / Squire) formulation
